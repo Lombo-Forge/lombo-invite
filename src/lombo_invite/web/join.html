@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Join</title>
+<link rel="icon" href="../static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../static/join.css">
+<script src="../static/join.js" defer></script>
+</head>
+<body>
+<main>
+<ol class="dots" id="dots" aria-label="Progress"><li></li><li></li><li></li><li></li><li></li></ol>
+<div class="card">
+
+<section class="step" data-step="loading" aria-live="polite">
+<p class="lead flat">Checking your invite&hellip;</p>
+</section>
+
+<section class="step" data-step="invalid" hidden>
+<h1 tabindex="-1">This link doesn't work</h1>
+<p class="lead">It may have been used already, or it has expired. Ask the person who sent it for a new one.</p>
+</section>
+
+<section class="step" data-step="offline" hidden>
+<h1 tabindex="-1">Can't reach the server</h1>
+<p class="lead" id="offlineText">Try again in a minute. Your link is fine.</p>
+<button class="btn" type="button" id="retry">Try again</button>
+</section>
+
+<section class="step" data-step="0" hidden>
+<h1 tabindex="-1">You're invited to <span class="site">Jellyfin</span></h1>
+<p class="lead">It takes a minute: pick a name, a PIN and a picture.</p>
+<button class="btn" type="button" data-next>Get started</button>
+<p class="note">This invite link works once.</p>
+</section>
+
+<section class="step" data-step="1" hidden>
+<h1 tabindex="-1">Pick your name</h1>
+<p class="lead">This is what you sign in with, on every device.</p>
+<label for="name">Name</label>
+<input id="name" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" aria-describedby="nameHint">
+<p class="hint" id="nameHint" aria-live="polite">Letters and digits only, 3 to 24.</p>
+<div class="err" id="nameErr" role="alert" hidden></div>
+<button class="btn" type="button" id="nameNext" data-next disabled>Continue</button>
+<button class="back" type="button" data-back>Back</button>
+</section>
+
+<section class="step" data-step="2" hidden>
+<h1 tabindex="-1">Set your <span class="pinword">PIN</span></h1>
+<p class="lead">This is your password, on every device. <span id="pinRule">At least 6 digits.</span> You may type it on a TV remote, so make it easy for you to type and hard to guess.</p>
+<label for="pin1"><span class="pinword">PIN</span></label>
+<input id="pin1" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" aria-describedby="pinHint">
+<label for="pin2"><span class="pinword">PIN</span> again</label>
+<input id="pin2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" aria-describedby="pinHint">
+<p class="hint" id="pinHint" aria-live="polite"></p>
+<div class="err" id="pinErr" role="alert" hidden></div>
+<button class="btn" type="button" id="pinNext" data-next disabled>Continue</button>
+<button class="back" type="button" data-back>Back</button>
+</section>
+
+<section class="step" data-step="3" hidden>
+<h1 tabindex="-1">Pick a picture</h1>
+<p class="lead">It shows next to your name.</p>
+<div class="avs" id="avs" role="radiogroup" aria-label="Pictures"></div>
+<div class="err" id="sendErr" role="alert" hidden></div>
+<button class="btn" type="button" id="finish">Create my account</button>
+<button class="back" type="button" data-back>Back</button>
+</section>
+
+<section class="step" data-step="4" hidden>
+<div class="me"><span class="av" id="meAv" aria-hidden="true"></span>
+<div><h1 id="hi" class="flat" tabindex="-1">Welcome</h1><p class="lead flat" id="doneSub">Your account is ready.</p></div></div>
+<ul class="apps">
+<li><b>On a TV</b><span>Install the Jellyfin app, add the server, sign in with your name and <span class="pinword">PIN</span>.</span></li>
+<li><b>On a phone or tablet</b><span>The Jellyfin app, with the same server address and sign-in.</span></li>
+<li><b>In a browser</b><span>Open the server's address and sign in. Nothing to install.</span></li>
+</ul>
+<div class="links" id="links" hidden><a id="open" href="#">Open Jellyfin</a></div>
+<p class="note">Forgot your <span class="pinword">PIN</span>? Ask the person who invited you to reset it.</p>
+</section>
+
+</div>
+</main>
+</body>
+</html>
