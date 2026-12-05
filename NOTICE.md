@@ -11,3 +11,4 @@ works with.
 - Cinzel (type for the banner): SIL Open Font License 1.1.
 - The twelve built-in profile pictures are original, drawn by `scripts/make-avatars.py` in this repository, and
   released under the same licence as the app.
+- Talks to Jellyfin over its HTTP API, as documented by that project. No Jellyfin code is included.
