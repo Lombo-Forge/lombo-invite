@@ -28,8 +28,8 @@ The page walks through five short steps (welcome, name, PIN, picture, done) and 
 - [Install in a minute](#install-in-a-minute)
 - [Commands](#commands)
 - [Settings](#settings)
-- [What stays the same in 0.x](#what-stays-the-same-in-0x)
-- [What is not verified](#what-is-not-verified)
+- [Versions](#versions)
+- [Known limits](#known-limits)
 - [FAQ](#faq)
 - [Go further](#go-further)
 - [Contributing and licence](#contributing-and-licence)
@@ -83,23 +83,21 @@ Everything is an environment variable, listed with defaults in [.env.example](.e
 | `LOMBO_INVITE_TRUST_PROXY` | `false` | `true` behind a proxy that sets `X-Forwarded-For`, so the rate limits count each visitor. |
 | `LOMBO_INVITE_WEBHOOK_URL` | empty | Alerts when a signup fails. |
 
-## What stays the same in 0.x
+## Versions
 
-Nothing yet: this is a first version and names may change before 1.0. Changes will be in the release notes.
+LomboInvite is at 0.x: names may still change before 1.0, and the release notes will say so.
 
-## What is not verified
-
-Be aware before you rely on it:
+## Known limits
 
 - **No independent security review.** It makes accounts on your server from the open internet. Read
   [docs/security.md](docs/security.md).
-- **Tested against Jellyfin 12.4.0 only**, in a throwaway container: link, page (phone width and desktop), signup,
-  password, picture, lockout, a spent link, a taken name, Jellyfin being down, a template user's policy, a 3-use
-  link under 25 parallel signups, imported codes and a themed page. Other versions may differ.
-- **"Made anyway"** (Jellyfin made the account but its answer never arrived, or was an error) is tested against a
-  fake server only; it is hard to cause on purpose with a real one.
-- **Never run behind a real reverse proxy** or on the internet. The Caddy example in the security notes is untested.
-- Webhook delivery was tested only against a fake receiver, not Discord or Slack.
+- **Tested on:** Jellyfin 12.4.0 in a throwaway container: link, page (phone width and desktop), signup, password,
+  picture, lockout, a spent link, a taken name, Jellyfin being down, a template user's policy, a 3-use link under 25
+  parallel signups, imported codes and a themed page. Other versions may differ.
+- **"Made anyway"** (Jellyfin made the account but its answer never arrived, or was an error) is tested against a fake
+  server only; it is hard to cause on purpose with a real one.
+- It has not run behind a real reverse proxy or on the internet; the Caddy example in the security notes is untested.
+- Webhook delivery was tested against a local receiver, not Discord or Slack.
 
 ## FAQ
 
