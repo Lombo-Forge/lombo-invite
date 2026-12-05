@@ -132,9 +132,16 @@ Tested on 12.4: a template with one library, downloads, sharing and live TV off 
 exactly that, enabled, with lockout 3.
 
 - If the template user is missing when somebody signs up, the signup fails before any account is made (the link
-  keeps working) rather than fall back to the defaults above. `doctor` fails when it is missing or is an admin.
-- If copying the policy fails after the account was made, the signup still succeeds and the webhook says so: the
-  account then has the defaults above until you fix it in Dashboard > Users.
+  keeps working) rather than fall back to the defaults above. The same goes for a template user that is an
+  administrator: its other rights (deleting media, controlling other people's sessions) would go to every new
+  account. `doctor` fails in both cases.
+- If setting the policy (the template and the lockout) fails after the account was made, the account is removed
+  again (`DELETE /Users/{id}`), the use is given back and the visitor is asked to try again. If the removal fails
+  too, the use stays spent and the webhook asks you to remove the account by hand: until then it has the defaults
+  above.
+- When Jellyfin answered the account creation with an error but the account turned up anyway, it might belong to
+  somebody who picked the same name through another link at the same moment. Such an account is never removed and
+  gets no picture, and the webhook asks you to check that the person can sign in.
 - Only the policy is copied, not the template's display preferences or its library access by user id in other apps.
 
 ## Run it behind a reverse proxy with HTTPS
@@ -199,8 +206,8 @@ own files and `data:` images). The welcome text is plain text, set with `textCon
 
 ## What it never logs
 
-One line per request: the client address, the method, the route shape (`/join/{code}`, `/api/join/{code}`) and
-the status. Never a header, a body, a PIN or the admin token. A successful signup logs the code's first three
+One line per request: the client address, the method, the route shape (`/join/{code}`, `/api/join/{code}`, with anything after
+the code dropped too) and the status. Never a header, a body, a PIN or the admin token. A successful signup logs the code's first three
 characters, so you can match it to `lombo-invite list`. The webhook messages name the new user (for a picture that
 was not set) or the Jellyfin error (for a failed signup), never a PIN or a code.
 

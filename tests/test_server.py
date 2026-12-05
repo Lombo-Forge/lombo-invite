@@ -491,3 +491,16 @@ def test_a_bad_theme_file_stops_the_app_at_start_up(env, store, jf, tmp_path):
     (tmp_path / "ok.png").write_bytes(b"\x89PNG\r\n\x1a\nrest")
     look = theme.load(from_env(env | {"LOMBO_INVITE_LOGO_FILE": str(tmp_path / "ok.png")}))
     assert (look.logo_type, look.css) == ("image/png", b".brand { display: block; background-image: url(logo); }\n")
+
+
+def test_a_code_is_never_logged_even_with_a_suffix_and_double_slashes_are_refused(app):
+    c, store, lines, _ = app()
+    code = new_code(store)
+    assert c("GET", f"/api/join/{code}/")[0] == 404
+    assert c("GET", "///api/admin/invites")[0] == 404  # not read as /api/admin/invites
+    for _ in range(100):  # the lines are written just after the answers
+        if len(lines) == 2:
+            break
+        time.sleep(0.01)
+    assert lines[0] == "[web] 127.0.0.1 GET /api/join/{code} -> 404"
+    assert code not in "".join(lines)

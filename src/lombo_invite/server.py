@@ -300,7 +300,7 @@ def make_server(
             path = urlsplit(self.path).path
             if path.startswith("/join/"):
                 shape = "/join/{code}"
-            elif LOOKUP.fullmatch(path):
+            elif path.startswith("/api/join/"):  # with anything after the code too: never log a code
                 shape = "/api/join/{code}"
             else:
                 shape = re.sub(r"[^A-Za-z0-9/_.-]", "?", path)[:40]
@@ -333,6 +333,9 @@ def make_server(
 
         def _dispatch(self) -> None:
             route = urlsplit(self.path).path
+            if self.path.startswith("//"):  # urlsplit reads "///api/admin" as /api/admin: refuse, never guess
+                self._send(*fail(404, "not found"))
+                return
             try:
                 if not self._static(route):
                     self._send(*self._route(route))

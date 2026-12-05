@@ -75,6 +75,10 @@ class Jellyfin:
             raise JellyfinError("GET /Users/{id}: no policy in the answer", 200)
         self._call("POST", f"/Users/{uid}/Policy", json.dumps(policy | changes).encode())
 
+    def delete_user(self, user_id: str) -> None:
+        """DELETE /Users/{id}: only for an account this app just made and could not set up."""
+        self._call("DELETE", f"/Users/{quote(user_id, safe='')}")
+
     def set_picture(self, user_id: str, image: bytes, content_type: str) -> None:
         """The account's profile picture. Jellyfin 12.4 wants the image BASE64-encoded as the body, with the
         image's own content type (raw bytes give HTTP 500). POST /UserImage?userId= is the documented route."""

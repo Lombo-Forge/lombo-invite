@@ -25,7 +25,6 @@ class Joined:
     name: str
     user_id: str
     picture_set: bool
-    policy_set: bool  # the lockout and the template user's policy (True when there was nothing to set)
 
 
 def log(text: str) -> None:
@@ -85,7 +84,10 @@ def redeem(
             if found is None:  # never fall back to Jellyfin's wide-open defaults
                 raise JellyfinError(f"the template user {cfg.template_user!r} is not on the server")
             template = found.get("Policy") or {}
+            if template.get("IsAdministrator"):  # its other rights (deleting media, ...) would go to strangers
+                raise JellyfinError(f"the template user {cfg.template_user!r} is an administrator")
         before = {str(u.get("Id")) for u in users}
+        anyway = False
         try:
             user = jf.create_user(name, pin)
         except JellyfinError as e:
@@ -94,29 +96,27 @@ def redeem(
             made = _made_anyway(jf, name, before)  # no answer, or an error: Jellyfin may have made it anyway
             if made is None:
                 raise
-            user = made
+            user, anyway = made, True
     except BaseException as e:
         store.release(code)
         if isinstance(e, JellyfinError):
             alerts.send(f"A signup through an invite failed: Jellyfin answered {e}. The link still works.")
         raise
     user_id = str(user["Id"])
-    store.mark_used(code, name, user_id, time.time())
-    # From here the account exists: nothing below may fail the signup.
-    policy_set = True
     changes = core.policy_changes(template, cfg.lockout_after)
     if changes:
         try:
             jf.update_policy(user_id, changes)
         except JellyfinError as e:
-            policy_set = False
-            log(f"[warn] policy for a new account: {e}")
-            alerts.send(
-                f"{name} joined through an invite, but the login lockout and the template user's settings were "
-                f"not set ({e}). Set them in Jellyfin: Dashboard > Users > {name}."
-            )
+            # never leave an account with Jellyfin's open defaults
+            _undo(jf, store, alerts, code, name, user_id, e, anyway)
+            raise
+    store.mark_used(code, name, user_id, time.time())
+    # From here the account exists and is set up: nothing below may fail the signup.
     picture_set = False
-    if picture is not None:
+    if anyway:  # Jellyfin answered with an error: the account found by name may be someone else's from the same moment
+        alerts.send(f"{name} joined through an invite after a Jellyfin error. Check that {name} can sign in.")
+    elif picture is not None:
         try:
             jf.set_picture(user_id, picture.path.read_bytes(), picture.content_type)
             picture_set = True
@@ -124,7 +124,30 @@ def redeem(
             log(f"[warn] picture for a new account: {e}")
             alerts.send(f"{name} joined through an invite, but the profile picture was not set ({e}).")
     log(f"[ ok ] a new account joined through invite {code[:3]}...")
-    return Joined(name, user_id, picture_set, policy_set)
+    return Joined(name, user_id, picture_set)
+
+
+def _undo(
+    jf: Jellyfin, store: Store, alerts: Alerts, code: str, name: str, user_id: str, e: JellyfinError, anyway: bool
+) -> None:
+    """The policy could not be set: remove the new account and give the use back. If the removal fails too, the
+    use stays spent and the admin is told to remove the account. An account found by "made anyway" may be
+    somebody else's, so it is never removed here."""
+    try:
+        if anyway:
+            raise JellyfinError("not removed: found after a Jellyfin error, it may be somebody else's")
+        jf.delete_user(user_id)
+    except JellyfinError as e2:
+        store.mark_used(code, name, user_id, time.time())
+        log(f"[FAIL] policy for a new account: {e}; removing it: {e2}")
+        alerts.send(
+            f"{name} was made through an invite, but its permissions were not set ({e}) and it could not be "
+            f"removed ({e2}). It has Jellyfin's defaults: remove it in Dashboard > Users > {name}."
+        )
+        return
+    store.release(code)
+    log(f"[warn] policy for a new account: {e}; the account was removed and the link still works")
+    alerts.send(f"A signup through an invite was undone: the new account's permissions could not be set ({e}).")
 
 
 def _made_anyway(jf: Jellyfin, name: str, before: set[str]) -> dict[str, object] | None:

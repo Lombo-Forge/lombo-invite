@@ -28,10 +28,10 @@ cli.py: serve, create, import, list, revoke, doctor, check
 |---|---|---|---|
 | `core.py` | plain values | `check_name()` and `check_pin()` raise `Refused(text)`; `status(row, now)` is `open`, `used`, `revoked` or `expired`; `clamp_days()`; `check_import(code, days, uses)` gives why an imported code is refused or `None`; `parse_import_line(line)`; `policy_changes(template_policy, lockout_after)` the fields to set on a new account; `made_anyway(name, before_ids, users)` gives the new user or `None` | nothing: no network, disk, clock or randomness |
 | `store.py` | the database path, `now` from the caller | `create(note, days, now, uses)` and `add(code, ...)` a new `Invite(id, code, days, uses, expires_at)`; `import_codes(entries)` gives (added, refused); `listing()`; `revoke(id)`; `is_open(code)`; `uses(code)`; `claim(code)` takes one use and `release(code)` gives it back; `mark_used(code, name, user_id, now)`; `user_ids(code)` | one SQLite file (mode `0600` when it makes it); migrates a database from before `uses` in place |
-| `jellyfin.py` | URL and API key | `users()`, `create_user(name, password)`, `update_policy(user_id, changes)` (GET-modify-POST), `set_picture(user_id, bytes, content_type)`, `public_info()`, `info()` | network; raises `JellyfinError(message, status)` (`status` is `None` for a timeout or a dropped connection) |
+| `jellyfin.py` | URL and API key | `users()`, `create_user(name, password)`, `update_policy(user_id, changes)` (GET-modify-POST), `delete_user(user_id)`, `set_picture(user_id, bytes, content_type)`, `public_info()`, `info()` | network; raises `JellyfinError(message, status)` (`status` is `None` for a timeout or a dropped connection) |
 | `theme.py` | settings | `load(cfg)` gives `Theme(css, logo, logo_type)` or raises `ThemeError` | reads `LOGO_FILE` and `THEME_CSS` once |
 | `avatars.py` | a folder | `Avatar(id, name, path, content_type)` list; `find(id)`; `data_uri()` | reads the folder |
-| `signup.py` | store, Jellyfin, settings, code, name, PIN, avatar id | `Joined(name, user_id, picture_set, policy_set)`, or raises `Refused` (show the text) or `JellyfinError` | store, Jellyfin, the webhook |
+| `signup.py` | store, Jellyfin, settings, code, name, PIN, avatar id | `Joined(name, user_id, picture_set)`, or raises `Refused` (show the text) or `JellyfinError` | store, Jellyfin, the webhook |
 | `server.py` | settings, store, Jellyfin, avatars | a `ThreadingHTTPServer` (not started) | network |
 | `notify.py` | url, text | nothing, or `NotifyError` | one webhook POST |
 | `cli.py` | argv, environment | exit code | the only place that prints or reads the clock |
@@ -50,11 +50,13 @@ cli.py: serve, create, import, list, revoke, doctor, check
    Jellyfin made the account, so the user list is read once more: a user with that name whose id was not there
    before is ours, and the signup carries on. Anything else gives the use back (`release`, never on a revoked
    invite) and the error goes up.
-5. The join is recorded (name and user id, in the `joins` table).
-6. One GET-modify-POST of the account's policy: the template user's policy (fields in `core.KEEP_OWN` stay the
-   account's own) and the login lockout (`LOCKOUT_AFTER`; Jellyfin 12.4 makes API-created accounts with none).
-   Then the picture is uploaded. From step 5 on the account exists, so a failure here does not fail the signup; it
-   is logged and sent to the webhook.
+5. One GET-modify-POST of the account's policy: the template user's policy (fields in `core.KEEP_OWN` stay the
+   account's own; an administrator template fails the signup at step 3) and the login lockout (`LOCKOUT_AFTER`;
+   Jellyfin 12.4 makes API-created accounts with none). If it fails, the account is removed (`DELETE /Users/{id}`)
+   and the use given back, so no account is left with Jellyfin's open defaults; an account found by "made anyway"
+   is never removed (it may be somebody else's) and the webhook is told instead.
+6. The join is recorded (name and user id, in the `joins` table). Then the picture is uploaded, except for an
+   account found by "made anyway". A failure here does not fail the signup; it is logged and sent to the webhook.
 
 ## The HTTP API
 

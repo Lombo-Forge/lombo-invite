@@ -25,7 +25,7 @@ first. Standard library only (add a dependency only when it clearly earns its pl
 | `src/lombo_invite/core.py` | The rules. Pure: no network, disk, clock or randomness. Name and PIN rules, invite status, import rules, the template policy, `made_anyway()`. |
 | `src/lombo_invite/store.py` | The invite codes in SQLite. `claim()` takes one use in one UPDATE; migrates an old database. |
 | `src/lombo_invite/jellyfin.py` | Jellyfin calls: users, create, policy (GET-modify-POST), picture (base64 body). |
-| `src/lombo_invite/signup.py` | The signup order: check, take a use, create, give it back on failure, policy (template + lockout), picture. |
+| `src/lombo_invite/signup.py` | The signup order: check, take a use, create, give it back on failure, policy (template + lockout; removes the account if that fails), picture. |
 | `src/lombo_invite/server.py` | The HTTP server: page, public API, rate limits, admin API. |
 | `src/lombo_invite/avatars.py` | The picture folder (built-in set in `avatars/`). |
 | `src/lombo_invite/theme.py` | The admin's look (accent, logo, theme CSS), served as files so the CSP stays strict. |
