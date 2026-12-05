@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lombo-invite"
-version = "0.1.2"
+version = "0.1.3"
 description = "Invite links for Jellyfin: a friend picks a name, a PIN and a picture and gets an account."
 readme = "README.md"
 requires-python = ">=3.12"
