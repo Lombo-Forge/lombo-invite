@@ -1,3 +1,3 @@
 """LomboInvite: invite links that make Jellyfin accounts."""
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
