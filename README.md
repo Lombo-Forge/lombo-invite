@@ -31,6 +31,7 @@ The page walks through five short steps (welcome, name, PIN, picture, done) and 
 - [What stays the same in 0.x](#what-stays-the-same-in-0x)
 - [What is not verified](#what-is-not-verified)
 - [FAQ](#faq)
+- [Go further](#go-further)
 - [Contributing and licence](#contributing-and-licence)
 
 ## Install in a minute
@@ -129,6 +130,17 @@ shapes made by `scripts/make-avatars.py`.
 
 **Where do I manage links?** The CLI (`docker compose exec lombo-invite lombo-invite list`). There is no admin web
 page; the optional API is for your own tools.
+
+## Go further
+
+The quick start above is the whole app; nothing here is needed to use it. When you want more:
+
+- **Tune it:** every setting is in [Settings](#settings) and [.env.example](.env.example).
+- **Build it into your own dashboard:** [docs/architecture.md](docs/architecture.md#the-http-api): the admin API, to make and list invites from your dashboard.
+- **Change what it does:** open this repository in a coding agent and ask for the change; its `adapt` skill
+  (`.claude/skills/adapt/`) keeps the safety checks in place. How the code is laid out: [docs/architecture.md](docs/architecture.md).
+- **Wire it into a whole server**, next to the other Lombo-Forge apps, the way the author's is:
+  [the map](https://github.com/Lombo-Forge/lombo/blob/main/docs/integrate.md).
 
 ## Contributing and licence
 
