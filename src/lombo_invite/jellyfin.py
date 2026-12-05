@@ -66,15 +66,18 @@ class Jellyfin:
         body = json.dumps({"Name": name, "Password": password}).encode()
         return cast(dict[str, Any], self._call("POST", "/Users/New", body))
 
-    def set_lockout(self, user_id: str, attempts: int) -> None:
-        """Lock the account after this many wrong passwords. Accounts made by POST /Users/New on 12.4 get -1,
-        which means no lockout at all. GET-modify-POST: the policy POST needs the whole policy back."""
+    def update_policy(self, user_id: str, changes: dict[str, Any]) -> None:
+        """Change these fields of the account's policy (the lockout, a template user's settings). GET-modify-POST:
+        the policy POST needs the whole policy back, so fields not in `changes` keep their value."""
         uid = quote(user_id, safe="")
         policy = dict(cast(dict[str, Any], self._call("GET", f"/Users/{uid}")).get("Policy") or {})
         if not policy:
             raise JellyfinError("GET /Users/{id}: no policy in the answer", 200)
-        policy["LoginAttemptsBeforeLockout"] = attempts
-        self._call("POST", f"/Users/{uid}/Policy", json.dumps(policy).encode())
+        self._call("POST", f"/Users/{uid}/Policy", json.dumps(policy | changes).encode())
+
+    def delete_user(self, user_id: str) -> None:
+        """DELETE /Users/{id}: only for an account this app just made and could not set up."""
+        self._call("DELETE", f"/Users/{quote(user_id, safe='')}")
 
     def set_picture(self, user_id: str, image: bytes, content_type: str) -> None:
         """The account's profile picture. Jellyfin 12.4 wants the image BASE64-encoded as the body, with the

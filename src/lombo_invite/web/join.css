@@ -18,7 +18,9 @@ main { width: 100%; max-width: 460px; margin: 0 auto; padding: 24px 16px 48px; }
 .dots li { width: 34px; height: 5px; border-radius: 3px; background: var(--surface-2); }
 .dots li.on { background: var(--ember); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 22px 20px 24px; }
-.step[hidden], .err[hidden], .links[hidden] { display: none; }
+.step[hidden], .err[hidden], .links[hidden], .welcome[hidden] { display: none; }
+/* LOGO_FILE: theme.css turns this on and points it at /static/logo */
+.brand { display: none; height: 72px; margin: 0 0 16px; background: center / contain no-repeat; }
 h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 6px; overflow-wrap: anywhere; }
 .lead { color: var(--muted); margin: 0 0 18px; }
 .flat { margin: 0; }

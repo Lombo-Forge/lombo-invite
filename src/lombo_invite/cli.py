@@ -1,8 +1,11 @@
 """Command line. Talks to the outside world; core.py decides.
 
 lombo-invite serve                          run the join page and the API (see docs/architecture.md)
-lombo-invite create [--days N] [--note T]   make an invite link (works once, expires after N days, 1 to 30)
-lombo-invite list                           the latest invites and their status
+lombo-invite create [--days N] [--uses N] [--note T]
+                                            make an invite link (expires after N days, 1 to 30; works for
+                                            --uses signups, 1 to 1000, default 1)
+lombo-invite import FILE                    add your own codes: one per line, code[,days[,uses[,note]]]
+lombo-invite list                           the latest invites, their status, uses and who joined
 lombo-invite revoke ID                      stop an open invite from working
 lombo-invite doctor                         check the settings and every connection; exit 1 on any failure
 lombo-invite check                          show what the page would offer; changes nothing
@@ -16,7 +19,7 @@ import sys
 import time
 from datetime import UTC, datetime
 
-from . import __version__, avatars, core
+from . import __version__, avatars, core, theme
 from .config import Config, ConfigError, from_env
 from .jellyfin import Jellyfin, JellyfinError
 from .store import Store
@@ -30,11 +33,43 @@ def link(cfg: Config, code: str) -> str:
     return f"{cfg.public_url}/join/{code}"
 
 
-def create(cfg: Config, days: int, note: str) -> int:
-    inv = Store(cfg.db_file).create(note, days, time.time())
+def works(uses: int) -> str:
+    return "works once" if uses == 1 else f"works for {uses} signups"
+
+
+def create(cfg: Config, days: int, note: str, uses: int) -> int:
+    if not 1 <= uses <= core.MAX_USES:
+        print(f"[FAIL] --uses must be 1 to {core.MAX_USES}", file=sys.stderr)
+        return 2
+    inv = Store(cfg.db_file).create(note, days, time.time(), uses)
     print(link(cfg, inv.code))
-    print(f"expires {when(inv.expires_at)} ({inv.days} days); works once")
+    print(f"expires {when(inv.expires_at)} ({inv.days} days); {works(inv.uses)}")
     return 0
+
+
+def import_file(cfg: Config, path: str) -> int:
+    """Codes are never printed back: an added one shows its link, a refused one its line number and why."""
+    entries: list[tuple[str, int, int, str]] = []
+    lines: list[int] = []
+    bad: list[tuple[int, str]] = []
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            try:
+                entry = core.parse_import_line(line)
+            except ValueError as e:
+                bad.append((n, str(e)))
+                continue
+            if entry is not None:
+                entries.append(entry)
+                lines.append(n)
+    added, refused = Store(cfg.db_file).import_codes(entries, time.time())
+    for i, inv in added:
+        print(f"line {lines[i - 1]}: added {inv.id}  {link(cfg, inv.code)}  ({inv.days} days; {works(inv.uses)})")
+    problems = sorted(bad + [(lines[i - 1], why) for i, why in refused])
+    for n, why in problems:
+        print(f"line {n}: refused, {why}")
+    print(f"added {len(added)}, refused {len(problems)}")
+    return 1 if problems else 0
 
 
 def listing(cfg: Config) -> int:
@@ -43,8 +78,9 @@ def listing(cfg: Config) -> int:
         print("No invites yet. Make one with: lombo-invite create")
     for r in rows:
         stamp = when(r["used_at"]) if r["status"] == "used" else when(r["expires_at"])
-        extra = r["used_name"] or (link(cfg, r["code"]) if r["code"] else "")
-        print(f"{r['id']:>4}  {r['status']:<7}  {stamp}  {r['note'] or '-'}  {extra}".rstrip())
+        extra = " ".join([*r["names"], link(cfg, r["code"]) if r["code"] else ""])
+        line = f"{r['id']:>4}  {r['status']:<7}  {r['used']}/{r['uses']}  {stamp}  {r['note'] or '-'}  {extra}"
+        print(line.rstrip())
     return 0
 
 
@@ -72,6 +108,16 @@ def doctor(cfg: Config) -> int:
         line("ok", "API key accepted")
         users = jf.users()
         line("ok", f"user list readable: {len(users)} accounts")
+        if cfg.template_user:
+            t = next((u for u in users if (u.get("Name") or "").casefold() == cfg.template_user.casefold()), None)
+            if t is None:
+                line("FAIL", f"template user {cfg.template_user!r} not found: signups will fail until it exists")
+            elif (t.get("Policy") or {}).get("IsAdministrator"):
+                line("FAIL", f"template user {cfg.template_user!r} is an administrator: use an ordinary account")
+            else:
+                line("ok", f"template user {cfg.template_user!r}: new accounts get its library access and settings")
+        else:
+            line("warn", "TEMPLATE_USER is empty: new accounts get Jellyfin's defaults (every library, downloads)")
     except JellyfinError as e:
         line("FAIL", f"Jellyfin: {e}")
     try:
@@ -83,6 +129,11 @@ def doctor(cfg: Config) -> int:
     line("ok" if pictures else "FAIL", f"pictures: {len(pictures)} from {cfg.avatar_dir or 'the built-in set'}")
     for why in skipped:
         line("warn", f"picture skipped: {why}")
+    try:
+        look = theme.load(cfg)
+        line("ok", f"look: {len(look.css)} bytes of theme CSS, {'a logo' if look.logo else 'no logo'}")
+    except theme.ThemeError as e:
+        line("FAIL", f"look: {e}")
     line("ok", f"webhook: {'set' if cfg.webhook_url else 'not set (failed signups are only logged)'}")
     line("ok", f"admin API: {'on' if cfg.admin_token else 'off (ADMIN_TOKEN is empty)'}")
     if not cfg.public_url.startswith("https://"):
@@ -102,7 +153,12 @@ def check(cfg: Config) -> int:
     print(f"PIN rule:         {cfg.pin_min_length} to {longest} characters, {digits}")
     lock = f"after {cfg.lockout_after} wrong PINs" if cfg.lockout_after else "left as Jellyfin sets it (none on 12.4)"
     print(f"lockout:          {lock}")
-    print(f"names:            letters and digits, 3 to 24; reserved: {', '.join(sorted(core.RESERVED))}")
+    print(f"names:            letters and digits, 3 to 24; none starting with {', '.join(sorted(core.RESERVED))}")
+    print(f"template user:    {cfg.template_user or '(none: Jellyfin defaults for new accounts)'}")
+    print(f"accent colour:    {cfg.accent_color or '(the built-in one)'}")
+    print(f"logo:             {cfg.logo_file or '(none)'}")
+    print(f"theme CSS:        {cfg.theme_css or '(none)'}")
+    print(f"welcome text:     {cfg.welcome_text or '(none)'}")
     print(f"pictures:         {len(pictures)} ({', '.join(a.id for a in pictures) or 'none'})")
     for why in skipped:
         print(f"  skipped: {why}")
@@ -138,6 +194,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     c = sub.add_parser("create")
     c.add_argument("--days", type=int, default=7)
     c.add_argument("--note", default="")
+    c.add_argument("--uses", type=int, default=1)
+    i = sub.add_parser("import")
+    i.add_argument("file")
     sub.add_parser("list")
     r = sub.add_parser("revoke")
     r.add_argument("id", type=int)
@@ -155,7 +214,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         if args.cmd == "serve":
             return serve(cfg)
         if args.cmd == "create":
-            return create(cfg, args.days, args.note)
+            return create(cfg, args.days, args.note, args.uses)
+        if args.cmd == "import":
+            return import_file(cfg, args.file)
         if args.cmd == "list":
             return listing(cfg)
         if args.cmd == "revoke":
@@ -163,7 +224,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         if args.cmd == "doctor":
             return doctor(cfg)
         return check(cfg)
-    except (OSError, sqlite3.Error) as e:
+    except (OSError, sqlite3.Error, UnicodeDecodeError, theme.ThemeError) as e:
         print(f"[FAIL] {e}", file=sys.stderr)
         return 1
 

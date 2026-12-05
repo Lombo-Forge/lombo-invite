@@ -5,6 +5,7 @@ import time
 import pytest
 
 from lombo_invite import avatars, core, signup
+from lombo_invite.config import from_env
 from lombo_invite.jellyfin import JellyfinError
 
 PICS, _ = avatars.scan(None)
@@ -34,8 +35,8 @@ def test_signup_makes_the_account_with_the_pin_as_password_and_the_picture(cfg, 
     assert raw == PICS[2].path.read_bytes()
     row = store.listing(time.time())[0]
     assert row["status"] == "used"
-    assert row["used_name"] == "Pat42"
-    assert store.used_user_id(code) == out.user_id
+    assert row["names"] == ["Pat42"]
+    assert store.user_ids(code) == [out.user_id]
     assert hook.messages == []
 
 
@@ -125,11 +126,12 @@ def test_no_answer_after_the_account_was_made_carries_on(cfg, store, jf, alerts,
     code = code_of(store)
     out = redeem(cfg, store, jf, alerts, code, avatar=PICS[0].id)
     assert out.name == "Pat42"
-    assert out.picture_set
+    assert out.picture_set is False  # found by name after an error: it may be somebody else's, so no picture
     assert fake.created() == ["Pat42"]
-    assert store.used_user_id(code) == out.user_id
+    assert store.user_ids(code) == [out.user_id]
     assert not is_open(store, code)
-    assert hook.messages == []
+    assert len(hook.messages) == 1
+    assert "can sign in" in hook.messages[0]
 
 
 def test_no_answer_and_no_account_gives_the_link_back(cfg, store, jf, alerts, fake):
@@ -200,31 +202,125 @@ def _user(fake, name):
 
 
 def test_the_new_account_gets_a_login_lockout_and_keeps_its_other_policy(cfg, store, jf, alerts, fake):
-    out = redeem(cfg, store, jf, alerts, code_of(store))
+    redeem(cfg, store, jf, alerts, code_of(store))
     policy = _user(fake, "Pat42")["Policy"]
-    assert out.lockout_set is True
     assert policy == {"IsAdministrator": False, "LoginAttemptsBeforeLockout": 3, "IsDisabled": False}
 
 
 def test_lockout_zero_leaves_jellyfin_alone(env, store, jf, alerts, fake):
-    from lombo_invite.config import from_env
-
     out = redeem(from_env(env | {"LOMBO_INVITE_LOCKOUT_AFTER": "0"}), store, jf, alerts, code_of(store))
-    assert out.lockout_set is False
     assert _user(fake, "Pat42")["Policy"]["LoginAttemptsBeforeLockout"] == -1
     assert ("POST", f"/Users/{out.user_id}/Policy") not in fake.calls
 
 
-def test_a_lockout_failure_does_not_fail_the_signup_but_alerts(cfg, store, jf, alerts, fake, hook):
+def test_a_policy_failure_removes_the_account_and_gives_the_link_back(cfg, store, jf, alerts, fake, hook):
     fake.policy_status = 500
-    out = redeem(cfg, store, jf, alerts, code_of(store))
-    assert out.name == "Pat42"
-    assert out.lockout_set is False
-    assert len(hook.messages) == 1
-    assert "lockout" in hook.messages[0]
+    code = code_of(store)
+    with pytest.raises(JellyfinError):
+        redeem(cfg, store, jf, alerts, code)
+    assert fake.created() == []  # never left with Jellyfin's open defaults
+    assert is_open(store, code)
+    assert store.user_ids(code) == []
+    assert "undone" in hook.messages[0]
 
 
-def test_a_user_without_a_policy_is_an_error_for_the_lockout(jf, monkeypatch):
+def test_a_policy_failure_that_cannot_be_undone_spends_the_use_and_alerts(cfg, store, jf, alerts, fake, hook):
+    fake.policy_status = 500
+    fake.delete_status = 500
+    code = code_of(store)
+    with pytest.raises(JellyfinError):
+        redeem(cfg, store, jf, alerts, code)
+    assert fake.created() == ["Pat42"]
+    assert not is_open(store, code)
+    assert len(store.user_ids(code)) == 1
+    assert "remove it" in hook.messages[0]
+
+
+def test_a_made_anyway_account_is_never_removed(cfg, store, jf, alerts, fake, hook):
+    fake.drop_after_create = True
+    fake.policy_status = 500
+    code = code_of(store)
+    with pytest.raises(JellyfinError):
+        redeem(cfg, store, jf, alerts, code)
+    assert fake.created() == ["Pat42"]
+    assert not any(c[0] == "DELETE" for c in fake.calls)
+    assert not is_open(store, code)
+
+
+def test_an_administrator_template_is_refused_before_any_account(env, store, jf, alerts, fake):
+    fake.users.append({"Id": "t1", "Name": "Tpl", "Policy": {"IsAdministrator": True, "EnableContentDeletion": True}})
+    code = code_of(store)
+    with pytest.raises(JellyfinError, match="administrator"):
+        redeem(from_env(env | {"LOMBO_INVITE_TEMPLATE_USER": "Tpl"}), store, jf, alerts, code)
+    assert fake.created() == []
+    assert is_open(store, code)
+
+
+def test_a_user_without_a_policy_is_an_error_for_the_policy(jf, monkeypatch):
     monkeypatch.setattr(jf, "_call", lambda *a, **k: {"Id": "x"})
     with pytest.raises(JellyfinError, match="no policy"):
-        jf.set_lockout("x", 3)
+        jf.update_policy("x", {"LoginAttemptsBeforeLockout": 3})
+
+
+TEMPLATE_POLICY = {
+    "IsAdministrator": False,
+    "IsHidden": False,
+    "IsDisabled": True,  # a disabled template is the usual set-up: the new account stays enabled
+    "LoginAttemptsBeforeLockout": 9,
+    "EnableAllFolders": False,
+    "EnabledFolders": ["lib1"],
+    "EnableContentDownloading": False,
+    "EnableRemoteAccess": False,
+}
+
+
+def test_a_template_users_policy_is_copied_onto_the_new_account(env, store, jf, alerts, fake):
+    fake.users.append({"Id": "t1", "Name": "Invite-Template", "Policy": dict(TEMPLATE_POLICY)})
+    cfg = from_env(env | {"LOMBO_INVITE_TEMPLATE_USER": "invite-template"})
+    out = redeem(cfg, store, jf, alerts, code_of(store))
+    assert _user(fake, "Pat42")["Policy"] == {
+        "IsAdministrator": False,
+        "IsDisabled": False,
+        "LoginAttemptsBeforeLockout": 3,
+        "EnableAllFolders": False,
+        "EnabledFolders": ["lib1"],
+        "EnableContentDownloading": False,
+        "EnableRemoteAccess": False,
+    }
+    assert fake.calls.count(("POST", f"/Users/{out.user_id}/Policy")) == 1  # one GET-modify-POST
+
+
+def test_a_missing_template_user_fails_the_signup_and_keeps_the_link(env, store, jf, alerts, fake, hook):
+    cfg = from_env(env | {"LOMBO_INVITE_TEMPLATE_USER": "gone"})
+    code = code_of(store)
+    with pytest.raises(JellyfinError, match="template user"):
+        redeem(cfg, store, jf, alerts, code)
+    assert not fake.created()
+    assert is_open(store, code)
+    assert "template user" in hook.messages[0]
+
+
+def test_an_error_answer_after_the_account_was_made_carries_on(cfg, store, jf, alerts, fake, monkeypatch):
+    # Jellyfin made the account and then answered 500 (a proxy in front timed out, a crash after the commit)
+    real = jf.create_user
+
+    def made_then_500(name, pin):
+        real(name, pin)
+        raise JellyfinError("POST /Users/New: HTTP 500", 500)
+
+    monkeypatch.setattr(jf, "create_user", made_then_500)
+    code = code_of(store)
+    out = redeem(cfg, store, jf, alerts, code)
+    assert fake.created() == ["Pat42"]
+    assert store.user_ids(code) == [out.user_id]
+    assert not is_open(store, code)
+
+
+def test_a_three_use_link_makes_three_accounts(cfg, store, jf, alerts, fake):
+    code = store.create("family", 7, time.time(), uses=3).code
+    for name in ("Ana11", "Ben22", "Cy33"):
+        redeem(cfg, store, jf, alerts, code, name=name)
+    with pytest.raises(core.Refused, match="isn't valid"):
+        redeem(cfg, store, jf, alerts, code, name="Dee44")
+    assert fake.created() == ["Ana11", "Ben22", "Cy33"]
+    assert store.listing(time.time())[0]["names"] == ["Ana11", "Ben22", "Cy33"]

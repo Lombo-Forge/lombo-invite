@@ -8,10 +8,14 @@ services:
     restart: unless-stopped
     env_file: .env
     read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     mem_limit: 128m
+    pids_limit: 128
     volumes:
       - ./data:/data   # the invite codes (the folder must be writable by uid 999)
       # - ./avatars:/avatars:ro   # your own pictures; set LOMBO_INVITE_AVATAR_DIR=/avatars
+      # - ./look:/look:ro   # your logo and stylesheet; set LOMBO_INVITE_LOGO_FILE=/look/logo.svg and THEME_CSS
     # Only your reverse proxy should reach it. If the proxy runs on this host and not in Docker:
     ports:
       - "127.0.0.1:8097:8097"

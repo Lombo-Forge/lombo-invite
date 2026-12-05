@@ -2,13 +2,15 @@
 
 import http.client
 import json
+import socket
 import threading
 import time
 
 import pytest
 
-from lombo_invite import avatars, core
+from lombo_invite import avatars, core, server, theme
 from lombo_invite.config import from_env
+from lombo_invite.jellyfin import JellyfinError
 from lombo_invite.server import Limiter, make_server, strict_json
 from lombo_invite.store import Store
 
@@ -281,3 +283,224 @@ def test_strict_json():
     assert strict_json(b'{"a": 1, "a": 2}') is None
     assert strict_json(b"\xff") is None
     assert strict_json(b'"x"') is None
+
+
+def raw_request(port, data, drip=0.0):
+    """Send bytes on a socket (one at a time with `drip` seconds between them) and read the answer."""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        try:
+            for i in range(len(data)) if drip else [None]:
+                s.sendall(data if i is None else data[i : i + 1])
+                time.sleep(drip)
+        except OSError:
+            pass  # the server hung up
+        try:
+            return s.recv(4096)
+        except OSError:
+            return b""
+
+
+def test_every_forwarded_for_line_is_read_and_the_last_address_counts(app):
+    c, _, lines, _ = app(TRUST_PROXY="true")
+    req = (
+        b"GET /api/join/wrongcode0000000 HTTP/1.0\r\n"
+        b"X-Forwarded-For: 203.0.113.50\r\n"
+        b"X-Forwarded-For: 1.2.3.4, 198.51.100.77\r\n\r\n"
+    )
+    for _ in range(10):
+        assert b" 404 " in raw_request(c.port, req)
+    assert all("198.51.100.77" in line for line in lines)
+    # a client that adds its own first line cannot pick the address that is counted
+    assert c("GET", "/api/join/wrongcode0000000", headers={"X-Forwarded-For": "198.51.100.77"})[0] == 429
+
+
+@pytest.mark.parametrize("value", ["not-an-ip <script>", "", "1.2.3.4, evil\x7f", "999.1.1.1"])
+def test_a_forwarded_for_that_is_not_an_address_falls_back_to_the_peer(app, value):
+    c, _, lines, _ = app(TRUST_PROXY="true")
+    c("GET", "/healthz", headers={"X-Forwarded-For": value})
+    for _ in range(100):  # the line is written just after the answer
+        if lines:
+            break
+        time.sleep(0.01)
+    assert lines == ["[web] 127.0.0.1 GET /healthz -> 200"]
+
+
+def test_a_dripping_client_is_dropped_at_the_deadline(app, monkeypatch):
+    monkeypatch.setattr(server, "DEADLINE", 1.0)
+    c, *_ = app()
+    start = time.monotonic()
+    answer = raw_request(c.port, b"GET /healthz HTTP/1.0\r\nX-A: " + b"a" * 40 + b"\r\n\r\n", drip=0.1)
+    assert answer == b""  # dropped, no answer
+    assert time.monotonic() - start < 3.5  # without the deadline: about 5 s, then an answer
+    assert c("GET", "/healthz")[0] == 200  # a normal request still gets its answer
+
+
+def test_a_slow_signup_still_gets_its_answer_after_the_deadline(app, jf, monkeypatch):
+    monkeypatch.setattr(server, "DEADLINE", 0.5)
+    c, store, *_ = app()
+    real = jf.users
+
+    def slow():
+        time.sleep(1.0)  # Jellyfin is slow; the request itself was read in time
+        return real()
+
+    monkeypatch.setattr(jf, "users", slow)
+    status, body, _ = c("POST", "/api/join", {"code": new_code(store), "name": "Pat42", "pin": "482915"})
+    assert (status, body["ok"]) == (200, True)
+
+
+def test_a_taken_name_counts_as_a_miss(app, fake):
+    c, store, _, clock = app()
+    code = new_code(store)
+    fake.users += [{"Id": f"x{i}", "Name": f"Friend{i}", "Policy": {}} for i in range(10)]
+    for i in range(10):
+        status, body, _ = c("POST", "/api/join", {"code": code, "name": f"Friend{i}", "pin": "482915"})
+        assert (status, body["message"]) == (422, core.TAKEN)
+    assert c("POST", "/api/join", {"code": code, "name": "Pat42", "pin": "482915"})[0] == 429
+    assert store.is_open(code, time.time())
+    clock[0] += 3600
+    assert c("POST", "/api/join", {"code": code, "name": "Pat42", "pin": "482915"})[0] == 200
+
+
+def test_lookup_says_how_many_uses_and_the_welcome_text(app):
+    c, store, *_ = app(WELCOME_TEXT="Hi from the family server <b>!</b>")
+    body = c("GET", f"/api/join/{store.create('', 7, time.time(), uses=5).code}")[1]
+    assert body["uses"] == 5
+    assert body["welcome"] == "Hi from the family server <b>!</b>"  # the page shows it with textContent
+    assert c("GET", f"/api/join/{new_code(store)}")[1]["uses"] == 1
+
+
+def test_admin_api_uses_and_import(app):
+    c, *_ = app(ADMIN_TOKEN=TOKEN)
+    auth = {"Authorization": "Bearer " + TOKEN}
+    status, body, _ = c("POST", "/api/admin/invites", {"note": "family", "days": 3, "uses": 4}, headers=auth)
+    assert (status, body["uses"]) == (201, 4)
+    for bad in ({"uses": 0}, {"uses": 1001}, {"uses": "2"}, {"uses": True}, {"other": 1}):
+        assert c("POST", "/api/admin/invites", bad, headers=auth)[0] == 400
+    invites = [
+        {"code": "Our-Own-Code-001", "days": 10, "uses": 2, "note": "own"},
+        {"code": "weakcode1"},
+        {"code": "Our-Own-Code-001"},
+        {"code": "Second_code_0002"},
+    ]
+    status, body, _ = c("POST", "/api/admin/invites/import", {"invites": invites}, headers=auth)
+    assert status == 200
+    assert [a["index"] for a in body["added"]] == [1, 4]
+    assert body["added"][0]["url"] == "https://invite.example.com/join/Our-Own-Code-001"
+    assert [(r["index"], r["reason"]) for r in body["refused"]] == [
+        (2, "the code is shorter than 12 characters"),
+        (3, "that code is already there"),
+    ]
+    assert "Our-Own-Code-001" not in json.dumps(body["refused"])
+    row = c("GET", "/api/admin/invites", headers=auth)[1]["invites"][1]
+    assert (row["note"], row["uses"], row["used"], row["names"]) == ("own", 2, 0, [])
+    for bad in (
+        {"invites": []},
+        {"invites": [{"code": 5}]},
+        {"invites": [{"code": "Our-Own-Code-009", "days": "7"}]},
+        {"invites": [{"code": "Our-Own-Code-009", "extra": 1}]},
+        {"invites": ["Our-Own-Code-009"]},
+        {"invites": [{"code": "Our-Own-Code-009"}], "more": 1},
+        {"invites": [{"code": f"Our-Own-Code-{i:04d}"} for i in range(server.MAX_IMPORT + 1)]},
+    ):
+        assert c("POST", "/api/admin/invites/import", bad, headers=auth)[0] in {400, 413}
+    big = {"invites": [{"code": "x" * 60, "note": "n" * 200}] * 400}
+    assert c("POST", "/api/admin/invites/import", big, headers=auth)[0] == 413
+
+
+def test_admin_revoke_while_a_signup_is_in_flight(app, jf, monkeypatch):
+    c, store, *_ = app(ADMIN_TOKEN=TOKEN)
+    auth = {"Authorization": "Bearer " + TOKEN}
+    code = new_code(store)
+    inv_id = store.listing(time.time())[0]["id"]
+    started, go_on = threading.Event(), threading.Event()
+    real = jf.users
+
+    def waiting():
+        started.set()
+        go_on.wait(5)
+        raise JellyfinError("GET /Users: HTTP 503", 503)
+
+    monkeypatch.setattr(jf, "users", waiting)
+    result = []
+    t = threading.Thread(
+        target=lambda: result.append(c("POST", "/api/join", {"code": code, "name": "Pat42", "pin": "482915"}))
+    )
+    t.start()
+    started.wait(5)
+    assert c("POST", f"/api/admin/invites/{inv_id}/revoke", headers=auth, raw=b"")[0] == 200
+    go_on.set()
+    t.join()
+    monkeypatch.setattr(jf, "users", real)
+    assert result[0][0] == 502
+    assert not store.is_open(code, time.time())  # the failed signup did not reopen it
+    assert c("GET", f"/api/join/{code}")[0] == 404
+
+
+def test_the_default_theme_is_empty_and_there_is_no_logo(app):
+    c, *_ = app()
+    status, body, h = c("GET", "/static/theme.css")
+    assert (status, body or b"", h["Content-Type"]) == (200, b"", "text/css; charset=utf-8")
+    assert c("GET", "/static/logo")[0] == 404
+    assert b"../static/theme.css" in c("GET", "/join/abcdefgh12345678")[1]
+
+
+SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+    b'<script>alert(1)</script><rect width="10" height="10"/></svg>'
+)
+
+
+def test_an_admins_own_look_is_served_as_files_under_the_same_csp(app, tmp_path):
+    (tmp_path / "logo.svg").write_bytes(SVG)
+    (tmp_path / "mine.css").write_text("h1 { letter-spacing: .05em; }\n")
+    c, *_ = app(ACCENT_COLOR="#2a9d8f", LOGO_FILE=str(tmp_path / "logo.svg"), THEME_CSS=str(tmp_path / "mine.css"))
+    status, css, h = c("GET", "/static/theme.css")
+    assert status == 200
+    assert b"--ember: #2a9d8f" in css
+    assert b"url(logo)" in css
+    assert css.endswith(b"h1 { letter-spacing: .05em; }\n")
+    status, logo, h = c("GET", "/static/logo")
+    assert (status, logo, h["Content-Type"]) == (200, SVG, "image/svg+xml")
+    assert h["Content-Security-Policy"] == server.CSP  # no script in the SVG can run
+    assert h["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "why"),
+    [
+        ("logo.png", b"GIF89a", "not a PNG"),
+        ("logo.jpg", b"\x89PNG\r\n\x1a\n", "not a JPEG"),
+        ("logo.svg", b"<html>", "not a SVG"),
+        ("logo.png", b"\x89PNG\r\n\x1a\n" + b"x" * 300_000, "larger than 256 KB"),
+    ],
+)
+def test_a_bad_logo_stops_the_app_at_start_up(env, store, jf, tmp_path, name, data, why):
+    (tmp_path / name).write_bytes(data)
+    cfg = from_env(env | {"LOMBO_INVITE_LOGO_FILE": str(tmp_path / name)})
+    with pytest.raises(theme.ThemeError, match=why):
+        make_server(cfg, store, jf, bind=("127.0.0.1", 0))
+
+
+def test_a_bad_theme_file_stops_the_app_at_start_up(env, store, jf, tmp_path):
+    (tmp_path / "bad.css").write_bytes(b"\xff\xfe")
+    with pytest.raises(theme.ThemeError, match="UTF-8"):
+        theme.load(from_env(env | {"LOMBO_INVITE_THEME_CSS": str(tmp_path / "bad.css")}))
+    with pytest.raises(theme.ThemeError, match="THEME_CSS"):
+        theme.load(from_env(env | {"LOMBO_INVITE_THEME_CSS": str(tmp_path / "missing.css")}))
+    (tmp_path / "ok.png").write_bytes(b"\x89PNG\r\n\x1a\nrest")
+    look = theme.load(from_env(env | {"LOMBO_INVITE_LOGO_FILE": str(tmp_path / "ok.png")}))
+    assert (look.logo_type, look.css) == ("image/png", b".brand { display: block; background-image: url(logo); }\n")
+
+
+def test_a_code_is_never_logged_even_with_a_suffix_and_double_slashes_are_refused(app):
+    c, store, lines, _ = app()
+    code = new_code(store)
+    assert c("GET", f"/api/join/{code}/")[0] == 404
+    assert c("GET", "///api/admin/invites")[0] == 404  # not read as /api/admin/invites
+    for _ in range(100):  # the lines are written just after the answers
+        if len(lines) == 2:
+            break
+        time.sleep(0.01)
+    assert lines[0] == "[web] 127.0.0.1 GET /api/join/{code} -> 404"
+    assert code not in "".join(lines)

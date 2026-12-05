@@ -37,6 +37,7 @@ class FakeJellyfin:
         self.users_fail_after: int | None = None
         self.image_status: int | None = None
         self.policy_status: int | None = None
+        self.delete_status: int | None = None
         self.next_id = 100
         outer = self
 
@@ -111,6 +112,15 @@ class FakeJellyfin:
                     outer.images[self.path.split("=", 1)[1]] = (self.headers["Content-Type"], raw)
                     return self._reply(204)
                 return self._reply(404)
+
+            def do_DELETE(self) -> None:
+                outer.calls.append(("DELETE", self.path))
+                if self.headers.get("Authorization") != f'MediaBrowser Token="{KEY}"':
+                    return self._reply(401)
+                if outer.delete_status:
+                    return self._reply(outer.delete_status)
+                outer.users = [u for u in outer.users if f"/Users/{u['Id']}" != self.path]
+                return self._reply(204)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True

@@ -5,6 +5,7 @@ A bad value stops the app at start-up with a message that names the variable.
 """
 
 import ipaddress
+import re
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -24,7 +25,13 @@ SETTINGS = (
     "LOCKOUT_AFTER",
     "TRUST_PROXY",
     "WEBHOOK_URL",
+    "TEMPLATE_USER",
+    "ACCENT_COLOR",
+    "LOGO_FILE",
+    "WELCOME_TEXT",
+    "THEME_CSS",
 )
+LOGO_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".svg": "image/svg+xml"}
 MIN_TOKEN = 24
 
 
@@ -48,6 +55,11 @@ class Config:
     lockout_after: int
     trust_proxy: bool
     webhook_url: str | None
+    template_user: str | None = None
+    accent_color: str | None = None
+    logo_file: str | None = None
+    welcome_text: str | None = None
+    theme_css: str | None = None
 
 
 def _truthy(value: str, name: str) -> bool:
@@ -125,6 +137,22 @@ def from_env(env: dict[str, str]) -> Config:
     if webhook and urlparse(webhook).scheme not in {"http", "https"}:
         raise ConfigError(f"{PREFIX}WEBHOOK_URL must start with http:// or https:// (or be empty)")
 
+    template = get("TEMPLATE_USER") or None
+    if template and (len(template) > 64 or not template.isprintable()):
+        raise ConfigError(f"{PREFIX}TEMPLATE_USER must be a Jellyfin user name (at most 64 printable characters)")
+
+    accent = get("ACCENT_COLOR") or None
+    if accent and not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent):
+        raise ConfigError(f"{PREFIX}ACCENT_COLOR must look like #e5a00d (a # and six hex digits), or be empty")
+
+    logo = get("LOGO_FILE") or None
+    if logo and "." + logo.rpartition(".")[2].lower() not in LOGO_TYPES:
+        raise ConfigError(f"{PREFIX}LOGO_FILE must be a .png, .jpg, .jpeg or .svg file (or empty)")
+
+    welcome = get("WELCOME_TEXT") or None
+    if welcome and (len(welcome) > 300 or not welcome.isprintable()):
+        raise ConfigError(f"{PREFIX}WELCOME_TEXT must be at most 300 printable characters on one line")
+
     return Config(
         jellyfin_url=url,
         jellyfin_api_key=key,
@@ -140,4 +168,9 @@ def from_env(env: dict[str, str]) -> Config:
         lockout_after=lockout,
         trust_proxy=_truthy(get("TRUST_PROXY", "false"), "TRUST_PROXY"),
         webhook_url=webhook,
+        template_user=template,
+        accent_color=accent,
+        logo_file=logo,
+        welcome_text=welcome,
+        theme_css=get("THEME_CSS") or None,
     )
