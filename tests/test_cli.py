@@ -139,6 +139,14 @@ def test_serve_starts_and_stops(env, monkeypatch, capsys):
         ("LOMBO_INVITE_LOCKOUT_AFTER", "21"),
         ("LOMBO_INVITE_LOCKOUT_AFTER", "three"),
         ("LOMBO_INVITE_WEBHOOK_URL", "ftp://x"),
+        ("LOMBO_INVITE_TEMPLATE_USER", "x" * 65),
+        ("LOMBO_INVITE_ACCENT_COLOR", "red"),
+        ("LOMBO_INVITE_ACCENT_COLOR", "#12345"),
+        ("LOMBO_INVITE_ACCENT_COLOR", "#123456;}body{x:y"),
+        ("LOMBO_INVITE_LOGO_FILE", "/x/logo.gif"),
+        ("LOMBO_INVITE_LOGO_FILE", "/x/logo"),
+        ("LOMBO_INVITE_WELCOME_TEXT", "x" * 301),
+        ("LOMBO_INVITE_WELCOME_TEXT", "two\nlines"),
     ],
 )
 def test_config_rejects_bad_values_and_names_the_setting(env, name, value):
@@ -206,3 +214,80 @@ def test_check_shows_the_lockout(env, capsys):
     assert "none on 12.4" in capsys.readouterr().out
     main(["check"], env)
     assert "after 3 wrong PINs" in capsys.readouterr().out
+
+
+def test_create_with_uses_and_list_shows_who_joined(env, capsys):
+    assert main(["create", "--uses", "3", "--note", "family"], env) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "works for 3 signups" in out[1]
+    code = out[0].rsplit("/", 1)[1]
+    from lombo_invite.store import Store
+
+    store = Store(env["LOMBO_INVITE_DB_FILE"])
+    store.claim(code, 1.0)
+    store.mark_used(code, "Ana11", "n1", 2.0)
+    main(["list"], env)
+    line = capsys.readouterr().out.strip()
+    assert "open     1/3" in line
+    assert "Ana11" in line
+    assert out[0] in line
+    for bad in ("0", "1001"):
+        assert main(["create", "--uses", bad], env) == 2
+        assert "--uses must be 1 to 1000" in capsys.readouterr().err
+
+
+def test_import_a_file(env, capsys, tmp_path):
+    f = tmp_path / "codes.txt"
+    f.write_text(
+        "# our own codes\n"
+        "Family-Link-2026,14,5,cousins, aunts\n"
+        "\n"
+        "short\n"
+        "Family-Link-2026\n"
+        "Another_code_99,x\n"
+        "Third-code-0003\n"
+    )
+    assert main(["import", str(f)], env) == 1  # something was refused
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("line 2: added 1  https://invite.example.com/join/Family-Link-2026  (14 days; works for 5")
+    assert out[1].startswith("line 7: added 2")
+    assert out[2:5] == [
+        "line 4: refused, the code must be 8 to 64 letters, digits, - or _",
+        "line 5: refused, that code is already there",
+        "line 6: refused, days and uses must be whole numbers",
+    ]
+    assert out[5] == "added 2, refused 3"
+    assert "short" not in "\n".join(out)  # refused codes are never printed back
+    f.write_text("Fourth-code-0004\n")
+    assert main(["import", str(f)], env) == 0
+    assert main(["import", str(tmp_path / "missing.txt")], env) == 1
+    assert "[FAIL]" in capsys.readouterr().err
+
+
+def test_doctor_checks_the_template_user(env, capsys, fake):
+    fake.users.append({"Id": "t1", "Name": "Template", "Policy": {"IsAdministrator": False}})
+    assert main(["doctor"], env | {"LOMBO_INVITE_TEMPLATE_USER": "template"}) == 0
+    assert "[ ok ] template user 'template'" in capsys.readouterr().out
+    assert main(["doctor"], env | {"LOMBO_INVITE_TEMPLATE_USER": "Boss"}) == 1
+    assert "is an administrator" in capsys.readouterr().out
+    assert main(["doctor"], env | {"LOMBO_INVITE_TEMPLATE_USER": "nobody"}) == 1
+    assert "template user 'nobody' not found" in capsys.readouterr().out
+    assert main(["doctor"], env) == 0
+    assert "[warn] TEMPLATE_USER is empty" in capsys.readouterr().out
+
+
+def test_doctor_and_check_show_the_look(env, capsys, tmp_path):
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    look = env | {
+        "LOMBO_INVITE_LOGO_FILE": str(tmp_path / "logo.png"),
+        "LOMBO_INVITE_ACCENT_COLOR": "#2a9d8f",
+        "LOMBO_INVITE_WELCOME_TEXT": "Hello",
+    }
+    assert main(["doctor"], look) == 0
+    assert "a logo" in capsys.readouterr().out
+    main(["check"], look)
+    out = capsys.readouterr().out
+    assert "accent colour:    #2a9d8f" in out
+    assert "welcome text:     Hello" in out
+    assert main(["doctor"], look | {"LOMBO_INVITE_THEME_CSS": str(tmp_path / "none.css")}) == 1
+    assert "[FAIL] look: THEME_CSS" in capsys.readouterr().out

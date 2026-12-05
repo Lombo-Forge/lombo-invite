@@ -126,6 +126,8 @@
       pin = r.pin || pin;
       document.querySelectorAll(".site").forEach((s) => { s.textContent = r.site_name || "Jellyfin"; });
       document.title = "Join " + (r.site_name || "Jellyfin");
+      if (r.welcome) { $("welcome").textContent = r.welcome; $("welcome").hidden = false; }
+      if (r.uses > 1) $("usesNote").textContent = "This invite link works for up to " + r.uses + " people.";
       const word = pin.digits_only ? "PIN" : "password";
       document.querySelectorAll(".pinword").forEach((s) => { s.textContent = word; });
       $("pinRule").textContent = "At least " + pin.min_length + (pin.digits_only ? " digits." : " characters.");

@@ -1,8 +1,8 @@
 """The signup: check, spend the code, make the Jellyfin account, set the picture.
 
-A code is spent before any account is made, so two people cannot use one link, and it is given back if the
-account could not be made. A timeout can arrive after Jellyfin made the account: the user list is read once more
-before the code is given back. Steps and reasons: docs/architecture.md.
+One use of the code is taken before any account is made, so a link never makes more accounts than it has uses,
+and it is given back if the account could not be made. A timeout or an error can arrive after Jellyfin made the
+account: the user list is read once more before the use is given back. Steps and reasons: docs/architecture.md.
 """
 
 import sys
@@ -25,7 +25,7 @@ class Joined:
     name: str
     user_id: str
     picture_set: bool
-    lockout_set: bool
+    policy_set: bool  # the lockout and the template user's policy (True when there was nothing to set)
 
 
 def log(text: str) -> None:
@@ -79,15 +79,19 @@ def redeem(
         users = jf.users()
         admins = [u.get("Name") or "" for u in users if (u.get("Policy") or {}).get("IsAdministrator")]
         core.check_name(name, admins, [u.get("Name") or "" for u in users])
+        template = None
+        if cfg.template_user:
+            found = next((u for u in users if (u.get("Name") or "").casefold() == cfg.template_user.casefold()), None)
+            if found is None:  # never fall back to Jellyfin's wide-open defaults
+                raise JellyfinError(f"the template user {cfg.template_user!r} is not on the server")
+            template = found.get("Policy") or {}
         before = {str(u.get("Id")) for u in users}
         try:
             user = jf.create_user(name, pin)
         except JellyfinError as e:
             if e.status == 400:  # lost a race for the same name
                 raise core.Refused(core.TAKEN, "name") from e
-            if e.status is not None:
-                raise
-            made = _made_anyway(jf, name, before)  # no answer: Jellyfin may have made it before the timeout
+            made = _made_anyway(jf, name, before)  # no answer, or an error: Jellyfin may have made it anyway
             if made is None:
                 raise
             user = made
@@ -97,18 +101,19 @@ def redeem(
             alerts.send(f"A signup through an invite failed: Jellyfin answered {e}. The link still works.")
         raise
     user_id = str(user["Id"])
-    store.mark_used(code, name, user_id)
+    store.mark_used(code, name, user_id, time.time())
     # From here the account exists: nothing below may fail the signup.
-    lockout_set = False
-    if cfg.lockout_after:
+    policy_set = True
+    changes = core.policy_changes(template, cfg.lockout_after)
+    if changes:
         try:
-            jf.set_lockout(user_id, cfg.lockout_after)
-            lockout_set = True
+            jf.update_policy(user_id, changes)
         except JellyfinError as e:
-            log(f"[warn] lockout for a new account: {e}")
+            policy_set = False
+            log(f"[warn] policy for a new account: {e}")
             alerts.send(
-                f"{name} joined through an invite, but the login lockout was not set ({e}). "
-                f"Set it in Jellyfin: Dashboard > Users > {name}."
+                f"{name} joined through an invite, but the login lockout and the template user's settings were "
+                f"not set ({e}). Set them in Jellyfin: Dashboard > Users > {name}."
             )
     picture_set = False
     if picture is not None:
@@ -119,7 +124,7 @@ def redeem(
             log(f"[warn] picture for a new account: {e}")
             alerts.send(f"{name} joined through an invite, but the profile picture was not set ({e}).")
     log(f"[ ok ] a new account joined through invite {code[:3]}...")
-    return Joined(name, user_id, picture_set, lockout_set)
+    return Joined(name, user_id, picture_set, policy_set)
 
 
 def _made_anyway(jf: Jellyfin, name: str, before: set[str]) -> dict[str, object] | None:
@@ -128,5 +133,5 @@ def _made_anyway(jf: Jellyfin, name: str, before: set[str]) -> dict[str, object]
     except JellyfinError:
         return None  # the lookup failed too: the caller gives the code back and raises the first error
     if made is not None:
-        log("[warn] Jellyfin's answer to POST /Users/New never came, but the account was made; carrying on")
+        log("[warn] POST /Users/New failed or never answered, but the account was made; carrying on")
     return made

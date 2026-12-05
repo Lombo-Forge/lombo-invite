@@ -8,10 +8,12 @@
 <title>Join</title>
 <link rel="icon" href="../static/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../static/join.css">
+<link rel="stylesheet" href="../static/theme.css">
 <script src="../static/join.js" defer></script>
 </head>
 <body>
 <main>
+<div class="brand" aria-hidden="true"></div>
 <ol class="dots" id="dots" aria-label="Progress"><li></li><li></li><li></li><li></li><li></li></ol>
 <div class="card">
 
@@ -32,9 +34,10 @@
 
 <section class="step" data-step="0" hidden>
 <h1 tabindex="-1">You're invited to <span class="site">Jellyfin</span></h1>
+<p class="lead welcome" id="welcome" hidden></p>
 <p class="lead">It takes a minute: pick a name, a PIN and a picture.</p>
 <button class="btn" type="button" data-next>Get started</button>
-<p class="note">This invite link works once.</p>
+<p class="note" id="usesNote">This invite link works once.</p>
 </section>
 
 <section class="step" data-step="1" hidden>

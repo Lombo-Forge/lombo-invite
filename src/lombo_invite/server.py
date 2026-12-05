@@ -5,6 +5,8 @@ Routes and answers: docs/architecture.md. What is refused and why: docs/security
 """
 
 import hmac
+import io
+import ipaddress
 import json
 import re
 import socket
@@ -18,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import avatars, core, signup
+from . import avatars, core, signup, theme
 from .config import Config
 from .jellyfin import Jellyfin, JellyfinError
 from .store import Store
@@ -29,18 +31,39 @@ STATIC = {
     "join.js": "text/javascript; charset=utf-8",
     "icon.svg": "image/svg+xml",
 }
-CODE_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+CODE_RE = core.CODE_RE
 JOIN_PAGE = re.compile(r"/join/[^/]{1,128}")
 LOOKUP = re.compile(r"/api/join/([^/]{1,128})")
 REVOKE = re.compile(r"/api/admin/invites/(\d{1,9})/revoke")
 MAX_BODY = 4096
-TIMEOUT = 10.0  # seconds a client may stall on one request
+MAX_IMPORT_BODY = 64 * 1024  # POST /api/admin/invites/import
+MAX_IMPORT = 500  # invites in one import
+TIMEOUT = 10.0  # seconds a client may stall on one socket read or write
+DEADLINE = 20.0  # seconds a client has to send its whole request, however it drips it
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
 Reply = tuple[int, dict[str, Any], dict[str, str] | None]
+
+
+class DeadlineReader(io.RawIOBase):
+    """The request's reader: every read waits at most until the connection's deadline, so a client that sends one
+    byte every few seconds is dropped at DEADLINE, not kept open for ever."""
+
+    def __init__(self, sock: socket.socket, deadline: float):
+        self.sock, self.deadline = sock, deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf: Any) -> int:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request took too long")
+        self.sock.settimeout(min(left, TIMEOUT))
+        return self.sock.recv_into(buf)
 
 
 class Limiter:
@@ -111,6 +134,25 @@ def _text(data: dict[str, Any], key: str, longest: int, optional: bool = False) 
     return value
 
 
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _import_entries(items: Any) -> list[tuple[str, int, int, str]] | None:
+    """The admin API's import list as (code, days, uses, note), or None when its shape is wrong."""
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_IMPORT:
+        return None
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {"code", "days", "uses", "note"}:
+            return None
+        code, days, uses, note = item.get("code"), item.get("days", 7), item.get("uses", 1), item.get("note", "")
+        if not isinstance(code, str) or not _whole(days) or not _whole(uses) or not isinstance(note, str):
+            return None
+        out.append((code[:128], days, uses, note[:200]))
+    return out
+
+
 def make_server(
     cfg: Config,
     store: Store,
@@ -121,6 +163,7 @@ def make_server(
 ) -> ThreadingHTTPServer:
     """Build the server (not started). `bind` overrides BIND (tests use port 0)."""
     pictures, _ = avatars.scan(cfg.avatar_dir)
+    look = theme.load(cfg)  # raises theme.ThemeError: a bad file stops the app at start-up
     thumbs = [{"id": a.id, "name": a.name, "thumb": avatars.data_uri(a)} for a in pictures]
     alerts = signup.Alerts(cfg.webhook_url, clock)
     traffic = Limiter(60, 60.0, clock)  # public API calls per address per minute
@@ -141,7 +184,7 @@ def make_server(
             "digits_only": cfg.pin_digits_only,
         }
         body = {"ok": True, "site_name": cfg.site_name, "jellyfin_url": cfg.jellyfin_public_url, "pin": pin}
-        return 200, body | {"avatars": thumbs}, None
+        return 200, body | {"welcome": cfg.welcome_text, "uses": store.uses(code), "avatars": thumbs}, None
 
     def join(data: dict[str, Any]) -> Reply:
         try:
@@ -171,12 +214,42 @@ def make_server(
             return 200, {"ok": True, "invites": [invite_row(r) for r in store.listing(now)]}, None
         if route == "/api/admin/invites" and method == "POST":
             data = data or {}
-            note, days = data.get("note", ""), data.get("days", 7)
-            if not isinstance(note, str) or len(note) > 200 or not isinstance(days, int) or isinstance(days, bool):
-                return fail(400, 'the body must be {"note": text, "days": whole number}')
-            inv = store.create(note, days, now)
+            note, days, uses = data.get("note", ""), data.get("days", 7), data.get("uses", 1)
+            if (
+                not isinstance(note, str)
+                or len(note) > 200
+                or not _whole(days)
+                or not _whole(uses)
+                or not 1 <= uses <= core.MAX_USES
+                or set(data) - {"note", "days", "uses"}
+            ):
+                return fail(
+                    400, f'the body must be {{"note": text, "days": whole number, "uses": 1 to {core.MAX_USES}}}'
+                )
+            inv = store.create(note, days, now, uses)
             url = f"{cfg.public_url}/join/{inv.code}"
-            return 201, {"ok": True, "id": inv.id, "url": url, "days": inv.days, "expires_at": inv.expires_at}, None
+            body = {"ok": True, "id": inv.id, "url": url, "days": inv.days, "uses": inv.uses}
+            return 201, body | {"expires_at": inv.expires_at}, None
+        if route == "/api/admin/invites/import" and method == "POST":
+            entries = _import_entries((data or {}).get("invites"))
+            if set(data or {}) != {"invites"} or entries is None:
+                return fail(
+                    400,
+                    f'the body must be {{"invites": [{{"code": text, "days": 1 to {core.MAX_DAYS}, '
+                    f'"uses": 1 to {core.MAX_USES}, "note": text}}, ...]}} with at most {MAX_IMPORT} invites',
+                )
+            added, refused = store.import_codes(entries, now)
+            return (
+                200,
+                {
+                    "ok": True,
+                    "added": [
+                        {"index": i, "id": inv.id, "url": f"{cfg.public_url}/join/{inv.code}"} for i, inv in added
+                    ],
+                    "refused": [{"index": i, "reason": why} for i, why in refused],
+                },
+                None,
+            )
         looked = REVOKE.fullmatch(route)
         if looked and method == "POST":
             if store.revoke(int(looked.group(1)), now):
@@ -193,14 +266,24 @@ def make_server(
         def log_message(self, format: str, *args: Any) -> None:  # silence the default access log
             pass
 
+        def setup(self) -> None:
+            super().setup()
+            self.rfile.close()  # the plain reader; only the socket's reference count goes
+            self.rfile = io.BufferedReader(DeadlineReader(self.connection, time.monotonic() + DEADLINE))
+
         def client(self) -> str:
+            """The address the rate limits count. Behind a trusted proxy: the last address in X-Forwarded-For (all
+            the header lines joined), only when it is an IP address; else the connection's own address."""
             if cfg.trust_proxy:
-                forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
-                if forwarded:
-                    return forwarded[:64]
+                forwarded = ",".join(self.headers.get_all("X-Forwarded-For") or []).split(",")[-1].strip()
+                try:
+                    return str(ipaddress.ip_address(forwarded))
+                except ValueError:
+                    pass
             return str(self.client_address[0])
 
         def _headers(self, code: int, ctype: str, length: int, extra: dict[str, str] | None) -> None:
+            self.connection.settimeout(TIMEOUT)  # the request is read; the answer gets the usual timeout
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(length))
@@ -236,15 +319,15 @@ def make_server(
                 self.wfile.write(data)
             self._log(200)
 
-        def _body(self) -> tuple[dict[str, Any] | None, Reply | None]:
+        def _body(self, limit: int = MAX_BODY) -> tuple[dict[str, Any] | None, Reply | None]:
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             length = self.headers.get("Content-Length")
             if ctype != "application/json":
                 return None, fail(415, "send Content-Type: application/json")
             if length is None or not length.isdigit():
                 return None, fail(411, "send a Content-Length")
-            if int(length) > MAX_BODY:
-                return None, fail(413, f"the body may be at most {MAX_BODY} bytes")
+            if int(length) > limit:
+                return None, fail(413, f"the body may be at most {limit} bytes")
             data = strict_json(self.rfile.read(int(length)))
             return (data, None) if data is not None else (None, fail(400, "the body must be a JSON object"))
 
@@ -253,6 +336,8 @@ def make_server(
             try:
                 if not self._static(route):
                     self._send(*self._route(route))
+            except TimeoutError:
+                raise  # the request took too long: http.server drops the connection without an answer
             except JellyfinError as e:
                 say(f"[FAIL] {e}")
                 self._send(*fail(502, "Can't reach the server right now. Wait a minute and try again."))
@@ -269,6 +354,12 @@ def make_server(
             name = route.removeprefix("/static/")
             if route.startswith("/static/") and name in STATIC:
                 self._file((WEB / name).read_bytes(), STATIC[name])
+                return True
+            if route == "/static/theme.css":
+                self._file(look.css, "text/css; charset=utf-8")
+                return True
+            if route == "/static/logo" and look.logo is not None and look.logo_type:
+                self._file(look.logo, look.logo_type)  # an SVG gets the same strict CSP: no script runs
                 return True
             return False
 
@@ -291,8 +382,8 @@ def make_server(
                     reply = bad or join(data or {})
                 else:
                     return fail(404, "not found")
-                if reply[0] == 404:
-                    misses.record(ip)
+                if reply[0] == 404 or reply[1].get("message") == core.TAKEN:
+                    misses.record(ip)  # a taken name counts too, so one code cannot list the server's names
                 return reply
             if route.startswith("/api/admin/"):
                 if not token:
@@ -304,8 +395,8 @@ def make_server(
                     admin_fails.record(ip)
                     return fail(401, "unauthorized", {"WWW-Authenticate": "Bearer"})
                 data = None
-                if method == "POST" and route == "/api/admin/invites":
-                    data, bad = self._body()
+                if method == "POST" and route in {"/api/admin/invites", "/api/admin/invites/import"}:
+                    data, bad = self._body(MAX_IMPORT_BODY if route.endswith("/import") else MAX_BODY)
                     if bad:
                         return bad
                 return admin(route, method, data)
@@ -317,6 +408,7 @@ def make_server(
 
     class Server(ThreadingHTTPServer):
         daemon_threads = True
+        request_queue_size = 64  # the listen backlog: a burst of visitors waits instead of being reset
         address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
 
     return Server((host, port), Handler)
